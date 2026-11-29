@@ -5,7 +5,7 @@
 // Constructing a model whose T_MAX is unset is a compile-time error.
 class Dm4310 final : public DmMotor {
 public:
-    static constexpr float T_MAX = 7.0f;
+    static constexpr float T_MAX = 10.0f;
 
     template<float Max = T_MAX>
     explicit Dm4310(FDCAN_HandleTypeDef* bus) noexcept : DmMotor(bus, checkedTorqueMax<Max>()) {}

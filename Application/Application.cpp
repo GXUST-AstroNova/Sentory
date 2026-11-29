@@ -39,6 +39,7 @@ void updateLed() {
 void Application_Init() {
     if (boot_attempted) return;
     boot_attempted = true;
+    HAL_Delay(1000); // Wait for power rails to stabilize, especially 5V for the IMU.
     const auto config = board_config::LoadBootConfig();
     g_board_config_sequence = config.sequence;
     g_board_role = static_cast<std::uint8_t>(config.role);

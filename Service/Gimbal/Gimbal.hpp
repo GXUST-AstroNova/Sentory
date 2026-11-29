@@ -33,12 +33,11 @@ public:
     void SetPitchAngle(float angle_rad);
     void SetYawSpeed(float speed_rad_s);
     void SetPitchSpeed(float speed_rad_s);
-    #ifdef Gimbal_Pid_Debug
-    //用于阶跃调试使用，常态不启用
     void SetYawMode(Mode mode) {
         IrqGuard guard;
         targets_.yaw.mode = mode;
     }
+    #ifdef Gimbal_Pid_Debug
     void SetPitchMode(Mode mode) {
         IrqGuard guard;
         targets_.pitch.mode = mode;
@@ -67,10 +66,10 @@ public:
 
     void Init() override;
     void Tick() override;
-    PositionalPID yaw_angle_pid_{0.1f, 0, 0, 3, dt_s_};
-    PositionalPID pitch_angle_pid_{0.1f, 0, 0, 3, dt_s_};
-    PositionalPID yaw_speed_pid_{0.1f, 0, 0, 3, dt_s_, 7};
-    PositionalPID pitch_speed_pid_{0.1f, 0, 0, 3, dt_s_, 7};
+    PositionalPID yaw_angle_pid_{13.0f, 0, 0.0001, 3, dt_s_};
+    PositionalPID pitch_angle_pid_{15.0f, 0, 0.0005, 3, dt_s_};
+    PositionalPID yaw_speed_pid_{3.5f, 40.0f, 0.001f, 0.04f, dt_s_, 10.0f};
+    PositionalPID pitch_speed_pid_{1.0f, 20.0f, 0.005f, 0.03f, dt_s_, 10.0f};
 private:
     static constexpr float dt_s_ = 0.001f;
 };

@@ -1,3 +1,5 @@
+#pragma once
+
 #include "btb_message.hpp"
 #include <cstdint>
 
@@ -9,4 +11,4 @@ struct Ctrl_By_Gimbal{
     uint8_t toggle;
 };
 using GimbalCommandMessage = BtbMessage<Ctrl_By_Gimbal>;
-uint16_t constexpr GimbalCommandCanId = 0x201;
+uint16_t constexpr GimbalCommandCanId = 0x220;

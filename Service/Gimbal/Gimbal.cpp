@@ -62,8 +62,18 @@ void PID_Gimbal::Tick() {
     const auto targets = GetTargets();
     fusion.update(imu_feedback);
     auto eular = fusion.eular();
+    const bool imu_ready = imu_feedback.valid &&
+                           HAL_GetTick() - imu_feedback.last_update_ms < Imu::default_timeout_ms;
+    if (!imu_ready || !eular.valid) {
+        Init();
+        yaw_motor_.setTorque(0.0f);
+        pitch_motor_.setTorque(0.0f);
+        return;
+    }
     switch (targets.yaw.mode) {
         case Mode::Idle:
+            yaw_angle_pid_.Reset();
+            yaw_speed_pid_.Reset();
             yaw_motor_.setTorque(0.0f);
             break;
         case Mode::Angle: {
@@ -77,6 +87,8 @@ void PID_Gimbal::Tick() {
     }
     switch (targets.pitch.mode) {
         case Mode::Idle:
+            pitch_angle_pid_.Reset();
+            pitch_speed_pid_.Reset();
             pitch_motor_.setTorque(0.0f);
             break;
         case Mode::Angle: {

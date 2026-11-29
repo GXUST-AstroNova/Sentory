@@ -17,6 +17,20 @@ void PID::Reset() noexcept {
     first_step_ = true;
 }
 
+void PID::updateIntegral(float step, float base, float lower, float upper) noexcept {
+    const float candidate = std::clamp(integral_ + step, -i_limit_, i_limit_);
+    const float output_step = ki_ * (candidate - integral_);
+    // Include zero so saturation never forces a change to the existing integral.
+    const float applied_step = std::clamp(output_step, std::min(0.0f, lower - base),
+                                          std::max(0.0f, upper - base));
+    if (applied_step == output_step) {
+        integral_ = candidate;
+    } else if (applied_step != 0.0f) {
+        integral_ = std::clamp(integral_ + applied_step / ki_,
+                               std::min(integral_, candidate), std::max(integral_, candidate));
+    }
+}
+
 PositionalPID::PositionalPID(float kp, float ki, float kd, float i_limit, float dt,
                              float output_limit) noexcept
     : PID(kp, ki, kd, i_limit, dt, output_limit) {}
@@ -27,10 +41,10 @@ float PositionalPID::Calculate(float target, float measurement) noexcept {
     }
     measurement_ = measurement;
     const float error = target - measurement;
-    integral_ = std::clamp(integral_ + error * dt_, -i_limit_, i_limit_);
     const float derivative = first_step_ ? 0.0f : (error - previous_error_) / dt_;
-    output_ = std::clamp(kp_ * error + ki_ * integral_ + kd_ * derivative,
-                         -output_limit_, output_limit_);
+    const float pd = kp_ * error + kd_ * derivative;
+    updateIntegral(error * dt_, pd + ki_ * integral_, -output_limit_, output_limit_);
+    output_ = std::clamp(pd + ki_ * integral_, -output_limit_, output_limit_);
 
     target_ = target;
     previous_error_ = error;
@@ -55,16 +69,18 @@ float IncrementalPID::Calculate(float target, float measurement) noexcept {
     measurement_ = measurement;
     const float error = target - measurement;
     const float delta_error = error - previous_error_;
-    const float integral = std::clamp(integral_ + error * dt_, -i_limit_, i_limit_);
     const float derivative = first_step_ ? 0.0f : delta_error / dt_;
-    const float raw_delta = kp_ * delta_error + ki_ * (integral - integral_)
-                          + kd_ * (derivative - previous_derivative_);
+    const float pd_delta = kp_ * delta_error + kd_ * (derivative - previous_derivative_);
+    const float lower_delta = std::max(-delta_limit_, -output_limit_ - output_);
+    const float upper_delta = std::min(delta_limit_, output_limit_ - output_);
+    const float previous_integral = integral_;
+    updateIntegral(error * dt_, pd_delta, lower_delta, upper_delta);
+    const float raw_delta = pd_delta + ki_ * (integral_ - previous_integral);
     const float delta = std::clamp(raw_delta, -delta_limit_, delta_limit_);
     output_ = std::clamp(output_ + delta, -output_limit_, output_limit_);
 
     target_ = target;
     previous_error_ = error;
-    integral_ = integral;
     previous_derivative_ = derivative;
     first_step_ = false;
     return output_;
@@ -87,10 +103,10 @@ float IntegralScopePID::Calculate(float target, float measurement) noexcept {
     measurement_ = measurement;
     const float error = target - measurement;
     const float integral_step = std::clamp(error * dt_, -integral_scope_, integral_scope_);
-    integral_ = std::clamp(integral_ + integral_step, -i_limit_, i_limit_);
     const float derivative = first_step_ ? 0.0f : (error - previous_error_) / dt_;
-    output_ = std::clamp(kp_ * error + ki_ * integral_ + kd_ * derivative,
-                         -output_limit_, output_limit_);
+    const float pd = kp_ * error + kd_ * derivative;
+    updateIntegral(integral_step, pd + ki_ * integral_, -output_limit_, output_limit_);
+    output_ = std::clamp(pd + ki_ * integral_, -output_limit_, output_limit_);
 
     target_ = target;
     previous_error_ = error;
