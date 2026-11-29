@@ -149,6 +149,7 @@ void Sbus::OnRxEvent(UART_HandleTypeDef *huart, uint16_t size) noexcept {
     markUpdated(ch, kMaxChannels,
                 (f[23] & kFlagFail) != 0U,    // bit3 失控
                 (f[23] & kFlagLost) != 0U);   // bit2 丢帧
+    setReady(true);
 }
 
 void Sbus::OnError(UART_HandleTypeDef *huart) noexcept {
@@ -189,7 +190,9 @@ bool Sbus::Recover_Soft() noexcept {
     }
     // AbortReceive 会停掉 DMA/IDLE 中断并把 RxState 复位到 READY；
     // 之后再 arm() 重新挂载一帧接收。
+    setReady(false);
     const bool aborted = (HAL_UART_AbortReceive(huart_) == HAL_OK);
+    setReady(false);
     if (arm() != 0) {
         ++rearm_fail_;
         return false;
@@ -209,7 +212,9 @@ bool Sbus::Recover_Hard() noexcept {
     // 复用 uart_bsp 的公共实现：AbortReceive -> DeInit -> Init，并在过程中
     // 只屏蔽该 USART 自己的 NVIC 线。Init 用的是句柄里 MX 阶段写好的配置，
     // 不调用 MX_UART5_Init()。
+    setReady(false);
     const bool restored = uart_bsp::Restore_Raw(huart_);
+    setReady(false);
     if (arm() != 0) {
         ++rearm_fail_;
         return false;

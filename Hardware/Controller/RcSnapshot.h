@@ -17,6 +17,11 @@ struct RcSnapshot {
     bool failsafe = false;
     bool frame_lost = false;
 
+    [[nodiscard]] bool usable(std::size_t last_channel, std::uint32_t now_ms) const noexcept {
+        return ready && last_channel < count && last_channel < 16U && !failsafe && !frame_lost &&
+               now_ms - last_update_tick < 100U && raw_min < raw_mid && raw_mid < raw_max;
+    }
+
     /** 归一化到 -1~+1，中位 0，带死区；通道非法返回 0。 */
     float Normalised(std::size_t ch, float deadband = 0.01f) const noexcept {
         if (ch >= count || ch >= 16U || !(raw_min < raw_mid && raw_mid < raw_max)) {
