@@ -7,22 +7,18 @@
 #include "SbusApp.hpp"
 #include "main.h"
 #include "bmi088.h"
-#include "RobotMessage.hpp"
-#include "btb_message.hpp"
-#include "btb_service.hpp"
 #include "dm_models.hpp"
 #include "m3508.hpp"
 #include "Gimbal.hpp"
-#include "GimbalDebug.hpp"
-#include "Cmd_Down_Stream.hpp"
+#include "ControlTask.hpp"
+#include "RobotMessage.hpp"
+#include "btb_service.hpp"
+#include "irq_guard.hpp"
+#include <optional>
 namespace {
 
-#ifndef Gimbal_Pid_Debug
-constexpr std::size_t yaw_channel = 0;
-constexpr std::size_t pitch_channel = 2;
-constexpr float yaw_speed_limit_rad_s = 7.0f;
-constexpr float pitch_angle_limit_rad = 0.4f;
-#endif
+// 两轴在控制坐标系中的等效转动惯量。填入实测值后启用加速度前馈。
+constexpr PID_Gimbal::AxisInertia gimbal_inertia{.pitch_kg_m2 = 0.0f, .yaw_kg_m2 = 0.0f};
 
 struct Devices {
     Bmi088 imu{&hspi2};
@@ -30,14 +26,14 @@ struct Devices {
     SbusApp receiver{&huart5};
     Dm4310 pitch_motor{&hfdcan1,0x15,0x25};
     Dm4310 yaw_motor{&hfdcan2,0x10,0x20};
-    GimbalCommandMessage gimbal_cmd{GimbalCommandCanId, {}};
-    BtbService gimbal_service{hfdcan2, gimbal_cmd};
-    PID_Gimbal gimbal{pitch_motor, yaw_motor, imu};
-#ifdef Gimbal_Pid_Debug
-    Gimbal_Debugger step{gimbal, Gimbal_Debugger::Mode::Pitch_Angle, 8, 0.4f};
-#else
-    Cmd_Down_Stream cmd_down_stream{gimbal_cmd};
-#endif
+    PID_Gimbal gimbal{pitch_motor, yaw_motor, imu, gimbal_inertia};
+    ControlTask control{gimbal};
+    GimbalCommandMessage chassis_command{GimbalCommandCanId, {}};
+    PCCommandMessage pc_command{PCCommandCanId, {}};
+    GimbalFeedbackMessage feedback{GimbalFeedbackCanId, {}};
+    BtbService chassis_service{hfdcan2, chassis_command};
+    BtbService pc_service{hfdcan2, pc_command};
+    BtbService feedback_service{hfdcan2, feedback};
 };
 
 Devices& devices() {
@@ -69,7 +65,7 @@ bool GimbalApp::Init() {
     d.debug.add(&d.gimbal.pitch_angle_pid_.target_);
     #endif
 
-    return d.gimbal_service.init();
+    return d.chassis_service.init() && d.pc_service.init() && d.feedback_service.init();
 }
 
 void GimbalApp::Loop() {
@@ -77,35 +73,29 @@ void GimbalApp::Loop() {
     // Processing publishes the first sample and services DMA timeouts while offline.
     d.imu.process();
     d.receiver.loop();
-#ifdef Gimbal_Pid_Debug
-    const auto snapshot = d.receiver.snapshot();
-    const auto now = HAL_GetTick();
-    const bool usable = snapshot.ready && !snapshot.failsafe && !snapshot.frame_lost &&
-                        now - snapshot.last_update_tick < 100U;
-    d.step.loop(usable ? snapshot : RcSnapshot{});
-#endif
 }
 
 void GimbalApp::Tick() {
     auto& d = devices();
     d.imu.start();
-#ifndef Gimbal_Pid_Debug
     const auto snapshot = d.receiver.snapshot();
-    const auto now = HAL_GetTick();
-    if (snapshot.usable(pitch_channel, now)) {
-        d.gimbal.SetYawSpeed(snapshot.Normalised(yaw_channel) * -yaw_speed_limit_rad_s);
-        d.gimbal.SetPitchAngle(snapshot.Normalised(pitch_channel) * -pitch_angle_limit_rad);
-    } else {
-        d.gimbal.SetYawMode(Gimbal::Mode::Idle);
+    std::optional<Ctrl_By_PC> pc_command;
+#ifndef Gimbal_Pid_Debug
+    {
+        // Keep the receive timestamp and command from the same frame.
+        IrqGuard guard;
+        constexpr std::uint32_t pc_timeout_ms = 100;
+        if (d.pc_service.online(pc_timeout_ms)) pc_command = d.pc_command.value();
     }
-    d.cmd_down_stream.capture(snapshot, now);
 #endif
-    d.gimbal.Tick();
+    const auto output = d.control.tick(snapshot, HAL_GetTick(), pc_command);
+    d.feedback.set(output.feedback);
     DmMotor::sendAll();
     DjiMotorGroup::sendAll();
-#ifdef Gimbal_Pid_Debug
-    d.gimbal_cmd.set(Ctrl_By_Gimbal{});
-#endif
-    d.gimbal_service.send();
+    if (output.chassis_command) {
+        d.chassis_command.set(*output.chassis_command);
+        d.chassis_service.send();
+    }
+    d.feedback_service.send();
     d.debug.send();
 }

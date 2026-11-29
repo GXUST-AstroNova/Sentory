@@ -41,6 +41,8 @@ public:
     PositionalPID(float kp, float ki, float kd, float i_limit, float dt,
                   float output_limit = unlimited) noexcept;
     float Calculate(float target, float measurement) noexcept;
+    // 前馈与 PID 输出同单位，一并计入输出限幅和抗积分饱和。
+    float CalculateWithFeedforward(float target, float measurement, float feedforward) noexcept;
     float Calculate(float measurement) noexcept;
 };
 

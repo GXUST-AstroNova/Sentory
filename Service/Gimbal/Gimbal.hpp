@@ -45,6 +45,7 @@ public:
     #endif
     void Yaw_FF(float speed_rad_s, float accel_rad_s2);
     void Pitch_FF(float speed_rad_s, float accel_rad_s2);
+    void SetTargets(const Targets& targets) noexcept;
     [[nodiscard]] Targets GetTargets() const;
 
 protected:
@@ -61,15 +62,32 @@ private:
 
 class PID_Gimbal final : public Gimbal {
 public:
-    PID_Gimbal(DmMotor& pitch_motor, DmMotor& yaw_motor, Imu& imu) noexcept
-        : Gimbal(pitch_motor, yaw_motor, imu) {}
+    struct AxisInertia {
+        float pitch_kg_m2;
+        float yaw_kg_m2;
+    };
+
+    struct Feedback {
+        float yaw_angle_rad{};
+        float yaw_speed_rad_s{};
+        float pitch_angle_rad{};
+        float pitch_speed_rad_s{};
+    };
+
+    PID_Gimbal(DmMotor& pitch_motor, DmMotor& yaw_motor, Imu& imu, AxisInertia inertia = {}) noexcept
+        : Gimbal(pitch_motor, yaw_motor, imu), inertia_(inertia) {}
 
     void Init() override;
     void Tick() override;
+    [[nodiscard]] Feedback GetFeedback() const noexcept;
     PositionalPID yaw_angle_pid_{13.0f, 0, 0.0001, 3, dt_s_};
     PositionalPID pitch_angle_pid_{15.0f, 0, 0.0005, 3, dt_s_};
-    PositionalPID yaw_speed_pid_{3.5f, 40.0f, 0.001f, 0.04f, dt_s_, 10.0f};
-    PositionalPID pitch_speed_pid_{1.0f, 20.0f, 0.005f, 0.03f, dt_s_, 10.0f};
+    PositionalPID yaw_speed_pid_{3.5f, 40.0f, 0.001f, 0.04f, dt_s_, torque_limit_nm_};
+    PositionalPID pitch_speed_pid_{1.0f, 20.0f, 0.005f, 0.03f, dt_s_, torque_limit_nm_};
 private:
+    static float AccelerationTorque(float inertia_kg_m2, float accel_rad_s2) noexcept;
     static constexpr float dt_s_ = 0.001f;
+    static constexpr float torque_limit_nm_ = 10.0f;
+    const AxisInertia inertia_;
+    Feedback feedback_{};
 };

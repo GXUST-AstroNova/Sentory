@@ -36,15 +36,19 @@ PositionalPID::PositionalPID(float kp, float ki, float kd, float i_limit, float 
     : PID(kp, ki, kd, i_limit, dt, output_limit) {}
 
 float PositionalPID::Calculate(float target, float measurement) noexcept {
-    if (!valid_ || !std::isfinite(target) || !std::isfinite(measurement)) {
+    return CalculateWithFeedforward(target, measurement, 0.0f);
+}
+
+float PositionalPID::CalculateWithFeedforward(float target, float measurement, float feedforward) noexcept {
+    if (!valid_ || !std::isfinite(target) || !std::isfinite(measurement) || !std::isfinite(feedforward)) {
         return output_;
     }
     measurement_ = measurement;
     const float error = target - measurement;
     const float derivative = first_step_ ? 0.0f : (error - previous_error_) / dt_;
-    const float pd = kp_ * error + kd_ * derivative;
-    updateIntegral(error * dt_, pd + ki_ * integral_, -output_limit_, output_limit_);
-    output_ = std::clamp(pd + ki_ * integral_, -output_limit_, output_limit_);
+    const float base = kp_ * error + kd_ * derivative + feedforward;
+    updateIntegral(error * dt_, base + ki_ * integral_, -output_limit_, output_limit_);
+    output_ = std::clamp(base + ki_ * integral_, -output_limit_, output_limit_);
 
     target_ = target;
     previous_error_ = error;
