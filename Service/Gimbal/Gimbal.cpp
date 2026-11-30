@@ -76,6 +76,41 @@ void PID_Gimbal::Init() {
     pitch_speed_pid_.Reset();
 }
 
+void PID_Gimbal::TickAxis(DmMotor& motor, PositionalPID& angle_pid, PositionalPID& speed_pid,
+                          const AxisTarget& target, float angle_rad, float speed_rad_s,
+                          float inertia_kg_m2, bool at_lower, bool at_upper) noexcept {
+    if (target.mode == Mode::Idle) {
+        angle_pid.Reset();
+        speed_pid.Reset();
+        motor.setTorque(0.0f);
+        return;
+    }
+
+    float speed_target = target.speed_rad_s;
+    float torque_ff = 0.0f;
+    if (target.mode == Mode::Angle) {
+        speed_target = angle_pid.Calculate(target.angle_rad, angle_rad) + target.ff_speed_rad_s;
+        torque_ff = AccelerationTorque(inertia_kg_m2, target.ff_accel_rad_s2);
+    }
+
+    // Torque commands and the encoder use the motor's positive direction.
+    if (at_lower) {
+        speed_target = std::max(0.0f, speed_target);
+        torque_ff = std::max(0.0f, torque_ff);
+    }
+    if (at_upper) {
+        speed_target = std::min(0.0f, speed_target);
+        torque_ff = std::min(0.0f, torque_ff);
+    }
+
+    float torque = speed_pid.CalculateWithFeedforward(speed_target, speed_rad_s, torque_ff);
+    if ((at_lower && torque < 0.0f) || (at_upper && torque > 0.0f)) {
+        speed_pid.Reset();
+        torque = 0.0f;
+    }
+    motor.setTorque(torque);
+}
+
 void PID_Gimbal::Tick() {
     //loop中完成imu采样，在tick开始时算出当前姿态
     auto imu_feedback = imu_.feedback();
@@ -96,38 +131,23 @@ void PID_Gimbal::Tick() {
         IrqGuard guard;
         feedback_ = {attitude.yaw_rad, gyro.z, attitude.pitch_rad, gyro.y};
     }
-    switch (targets.yaw.mode) {
-        case Mode::Idle:
-            yaw_angle_pid_.Reset();
-            yaw_speed_pid_.Reset();
-            yaw_motor_.setTorque(0.0f);
-            break;
-        case Mode::Angle: {
-            const float speed_target = yaw_angle_pid_.Calculate(targets.yaw.angle_rad, attitude.yaw_rad) +
-                                       targets.yaw.ff_speed_rad_s;
-            const float torque_ff = AccelerationTorque(inertia_.yaw_kg_m2, targets.yaw.ff_accel_rad_s2);
-            yaw_motor_.setTorque(yaw_speed_pid_.CalculateWithFeedforward(speed_target, gyro.z, torque_ff));
-            break;
+    TickAxis(yaw_motor_, yaw_angle_pid_, yaw_speed_pid_, targets.yaw, attitude.yaw_rad, gyro.z,
+             inertia_.yaw_kg_m2);
+
+    auto pitch_target = targets.pitch;
+    bool at_lower = false;
+    bool at_upper = false;
+    if (pitch_target.mode != Mode::Idle &&
+        (std::isfinite(pitch_encoder_lower_rad_) || std::isfinite(pitch_encoder_upper_rad_))) {
+        const auto encoder = pitch_motor_.feedback();
+        if (!encoder.valid || !std::isfinite(encoder.multi_turn_rad) ||
+            HAL_GetTick() - encoder.last_rx_ms > pitch_encoder_timeout_ms_) {
+            pitch_target.mode = Mode::Idle;
+        } else {
+            at_lower = encoder.multi_turn_rad <= pitch_encoder_lower_rad_;
+            at_upper = encoder.multi_turn_rad >= pitch_encoder_upper_rad_;
         }
-        case Mode::Speed:
-            yaw_motor_.setTorque(yaw_speed_pid_.Calculate(targets.yaw.speed_rad_s, gyro.z));
-            break;
     }
-    switch (targets.pitch.mode) {
-        case Mode::Idle:
-            pitch_angle_pid_.Reset();
-            pitch_speed_pid_.Reset();
-            pitch_motor_.setTorque(0.0f);
-            break;
-        case Mode::Angle: {
-            const float speed_target = pitch_angle_pid_.Calculate(targets.pitch.angle_rad, attitude.pitch_rad) +
-                                       targets.pitch.ff_speed_rad_s;
-            const float torque_ff = AccelerationTorque(inertia_.pitch_kg_m2, targets.pitch.ff_accel_rad_s2);
-            pitch_motor_.setTorque(pitch_speed_pid_.CalculateWithFeedforward(speed_target, gyro.y, torque_ff));
-            break;
-        }
-        case Mode::Speed:
-            pitch_motor_.setTorque(pitch_speed_pid_.Calculate(targets.pitch.speed_rad_s, gyro.y));
-            break;
-    }
+    TickAxis(pitch_motor_, pitch_angle_pid_, pitch_speed_pid_, pitch_target, attitude.pitch_rad, gyro.y,
+             inertia_.pitch_kg_m2, at_lower, at_upper);
 }
