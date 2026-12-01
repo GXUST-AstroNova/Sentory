@@ -43,5 +43,6 @@ bool FusionService::update(const ImuFeedback& sample) noexcept {
     const auto angles = FusionQuaternionToEuler(FusionAhrsGetQuaternion(&ahrs_)).angle;
     attitude_ = {FusionDegreesToRadians(angles.roll), FusionDegreesToRadians(angles.pitch),
                  FusionDegreesToRadians(angles.yaw), true};
+    attitude_sample_time_ms_ = sample.sample_time_ms;
     return true;
 }

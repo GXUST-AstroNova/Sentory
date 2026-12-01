@@ -22,8 +22,13 @@ void Gimbal_Controller::transitionTo(State next, std::uint32_t now) noexcept {
         last_spin_ms_ = now;
     }
 }
+//根据线速度模长计算旋转速度减益
+float Gimbal_Controller::yawRate_gain(Ctrl_By_Gimbal cmd) noexcept {
+    using namespace std;
+    return sqrt(pow(chassis_.vx_pid_.target_-chassis_.vx_pid_.measurement_+cmd.vx*linear_base_gain_rate,2)+pow(chassis_.vy_pid_.target_-chassis_.vy_pid_.measurement_+cmd.vy*linear_base_gain_rate,2))*linear_gain_rate;
+}
 
-float Gimbal_Controller::yawRate(float yaw_error, std::uint32_t now) noexcept {
+float Gimbal_Controller::yawRate(float yaw_error, std::uint32_t now,Ctrl_By_Gimbal cmd) noexcept {
     switch (state_) {
     case State::Stopped:
     case State::Translate:
@@ -40,7 +45,7 @@ float Gimbal_Controller::yawRate(float yaw_error, std::uint32_t now) noexcept {
         const float dt_s = static_cast<float>(now - last_spin_ms_) * 0.001f;
         last_spin_ms_ = now;
         spin_phase_rad_ = std::fmod(spin_phase_rad_ + turn * spin_frequency_hz * dt_s, turn);
-        return spin_base_rad_s + spin_amplitude_rad_s * std::sin(spin_phase_rad_);
+        return std::max(spin_base_rad_s + spin_amplitude_rad_s * std::sin(spin_phase_rad_) - yawRate_gain(cmd),minium_spin_rad_s);
     }
     }
     return 0.0f;
@@ -65,5 +70,5 @@ void Gimbal_Controller::loop(Ctrl_By_Gimbal cmd) {
 
     transitionTo(next, now);
     if (state_ == State::Stopped) vx = vy = 0.0f;
-    chassis_.SetTarget(vx, vy, yawRate(theta, now));
+    chassis_.SetTarget(vx, vy, yawRate(theta, now, cmd));
 }

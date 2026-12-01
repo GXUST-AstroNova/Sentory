@@ -82,6 +82,73 @@ Dm_02_Bsp_V2.ioc CubeMX 工程配置
 
 ## 使用与调试
 
+### 云台 Yaw 速度环阶跃
+
+构建时启用 `Gimbal_Pid_Debug`。遥控第 9 通道（下标 8）的高、中、低位分别给 Yaw 速度环下发 $+0.4$、$0$、$-0.4\,\mathrm{rad/s}$，Pitch 轴保持 Idle。遥控失联或开启上位机控制拨杆时退出阶跃。VOFA+ 连接 USART1（921600、8N1、JustFloat），通道顺序为 Yaw 电机单圈角度（rad）、限幅后的指令力矩（N·m）、映射后的 IMU Z 轴角速度（rad/s）、采样时刻 `HAL_GetTick()`（ms）、角度参考（rad，仅正弦/角度模式有意义，其余为 NaN）。
+
+### 云台正弦位置跟踪（位置+速度+加速度前馈）
+
+`GimbalDebug.hpp` 的 `Mode` 提供 `Yaw_Sine` / `Pitch_Sine`，当前 `GimbalApp.cpp` 配置为 **`Yaw_Sine`**。拨杆到高位后，以**触发瞬间的当前角度**为中心做 $A\sin(2\pi f t)$，并**同时**下发期望角度、角速度、角加速度三个量：
+
+| 下发的量 | 去向 |
+| --- | --- |
+| `.angle_rad` | 角度环目标 |
+| `.ff_speed_rad_s` | 叠加到角度环输出的速度目标上 |
+| `.ff_accel_rad_s2` | `AccelerationTorque(gimbal_inertia, ·)`，即 $J\cdot\ddot\theta$ 力矩前馈 |
+
+| 参数（`SineConfig`） | 默认值 |
+| --- | --- |
+| `amplitude_rad` | 0.10 |
+| `freq_hz` | 1.0 |
+| `fade_s` | 0.5（起振包络，位置/速度/加速度前馈都按同一条曲线的解析导数下发，起步无跳变） |
+
+$f=1\,\mathrm{Hz}$、$A=0.1\,\mathrm{rad}$ 时速度峰值 $0.63\,\mathrm{rad/s}$、加速度峰值 $3.9\,\mathrm{rad/s^2}$，乘 $J=0.074$ 得约 $0.29\,\mathrm{N\cdot m}$ 的加速度前馈——正好用来验证刚辨识出的转动惯量。松杆后轴保持在上一次参考角（不回零）；遥控失联则整帧复位为 Idle。Pitch 用法一致，把模式换成 `Pitch_Sine` 即可（日志目前只接了 Yaw 的通道）。
+
+> 下面的扫频模式不是当前默认模式，`yaw_sweep` 保留在 `GimbalApp.cpp` 里，切模式时用它构造。
+
+### 云台正弦力矩扫频（转动惯量辨识）
+
+`GimbalDebug.hpp` 的 `Mode` 另外提供 `Yaw_Sweep` / `Pitch_Sweep`；切到扫频时把 `GimbalApp.cpp` 的模式改成对应项，并用 `yaw_sweep` 构造。拨杆到高位启动**一次**开环正弦力矩扫频，回中/低位立即取消，再次到高位重新开始。
+
+扫频直接在电机上开环下发力矩（`Gimbal::Mode::Torque`），旁路速度/角度环与摩擦、加速度前馈——只有输入是已知正弦，辨识才成立。信号为定幅正弦、频率线性上升，首尾各有半余弦包络：
+
+| 参数（`SweepConfig`） | 头文件默认值 | 含义 |
+| --- | --- | --- |
+| `f_start_hz` / `f_stop_hz` | 5 / 40 | 起止频率 |
+| `duration_s` | 20 | 单次扫频时长 |
+| `torque_nm` | 2.0（`GimbalApp.cpp` 里取 **6.0**） | 力矩幅值 |
+| `fade_s` | 0.5 | 首尾淡入淡出 |
+
+幅值不是越大越好：6 N·m 时低频段模型残差约 5%，提到 8 N·m 后 20–30 Hz 的结构振铃被激起来、残差升到 44%，辨识结果反而变差。
+
+行程估算 $\theta \approx A/((2\pi f_{\text{start}})^2 J)$：$A=2\,\mathrm{N\cdot m}$、$f=5\,\mathrm{Hz}$ 时 $J=0.05$ 约 $0.041\,\mathrm{rad}$，$J=0.01$ 约 $0.20\,\mathrm{rad}$。开环没有重力补偿，Pitch 必须在配平位附近、随时准备松杆；把 `Gimbal.hpp` 里的 `pitch_encoder_lower_rad_` / `pitch_encoder_upper_rad_` 填上实测值，可以给扫频加一道软件限位。
+
+辨识需要的是**当前轴**的三个量加一个时间戳，固件当前按此顺序输出（Yaw）：
+
+| 通道 | 内容 |
+| --- | --- |
+| I0 | 该轴电机角度（rad） |
+| I1 | 该轴限幅后的指令力矩（N·m）——力矩模式下它就是扫频正弦本身，不需要另开参考通道 |
+| I2 | 该轴角速度（rad/s） |
+| I3 | 采样时刻 `HAL_GetTick()`（ms） |
+| I4 | 角度参考（rad）——正弦/角度模式下的期望角度，其余模式为 NaN |
+
+时间戳是 float：连续开机超过约 4.6 h（2^24 ms）后毫秒分辨率会退化成 2 ms，台架测这一项前重启一次板卡即可。没有时间戳时脚本退回按 `--dt` 等间隔积分。
+
+导出 CSV 后离线求该轴转动惯量（一次一个轴，脚本自带合成数据自测）：
+
+```bash
+python Tools/gimbal_id/j_identify.py sweep.csv --axis yaw --time-col 3
+python Tools/gimbal_id/j_identify.py sweep.csv --axis yaw --time-col 3 --f-max 12
+python Tools/gimbal_id/j_identify.py --selftest
+```
+
+### 云台板 IMU 零漂标定
+
+在 VS Code 的 CMake Tools 中选择 `ImuCalibration` 配置和构建预设，烧录生成的固件。启动配置必须将板卡选为云台。标定模式运行 BMI088 采样和状态灯，停用云台、底盘和 TIM7 控制。将整板固定在稳定台面上，连续静置 10 分钟。蓝灯闪烁表示等待静止样本，蓝灯常亮表示采集中，绿灯常亮表示已写入并回读校验，红灯常亮表示启动条件、IMU 初始化或写入失败。检测到运动或采样中断后会重新计时。
+
+标定保存 BMI088 传感器坐标系下三轴陀螺仪的静止平均偏置（rad/s）。外置 W25Q64 的扇区 2、3（`0x002000`、`0x003000`）轮流写入，启动选择使用扇区 0、1。标定完成后切回 `Debug` 或 `Release`，烧录正常固件。云台板每次上电会读取最新有效记录，在发布 IMU 数据前扣除偏置。没有有效记录时按零偏置运行。加速度计参与静止判断并保留重力分量。
+
 应用入口位于 [Application.cpp](Application/Application.cpp)。当前示例初始化 FDCAN1、FDCAN2、FDCAN3，启用一台达妙电机，并初始化一台 M3508；TIM7 回调中以 1 kHz 更新控制目标、发送电机命令和 VOFA 数据。实际接线、电机 ID、总线参数和控制逻辑应按设备调整。
 
 **上电前请检查应用中的电机使能和控制代码、接线及供电。** 电机接口、帧格式、初始化顺序和实机验收要点见 [硬件接口说明](Hardware/README.md)。

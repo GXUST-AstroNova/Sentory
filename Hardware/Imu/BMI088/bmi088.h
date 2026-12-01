@@ -57,6 +57,8 @@ public:
     ~Bmi088() override;
 
     bool init() override;
+    // Call before sampling starts. Bias is in native sensor axes, in rad/s.
+    void setGyroBias(const std::array<float, 3>& bias_rad_s) noexcept { gyro_bias_rad_s_ = bias_rad_s; }
     StartResult start() override;
     ProcessResult process() override;
 
@@ -91,6 +93,7 @@ private:
     Config cfg_;
     uint8_t accel_chip_id_{}, gyro_chip_id_{}, accel_err_reg_{};
     float accel_lsb_per_g_{}, gyro_lsb_per_dps_{};
+    std::array<float, 3> gyro_bias_rad_s_{};
     volatile Xfer xfer_ = Xfer::Idle;
     volatile uint32_t xfer_start_tick_{};
     uint32_t sample_time_ms_{};

@@ -19,11 +19,18 @@ public:
     // Feed successive snapshots from one IMU. Returns true when a new attitude is available.
     bool update(const ImuFeedback& sample) noexcept;
     [[nodiscard]] Euler eular() const noexcept { return attitude_; }
+    [[nodiscard]] FusionQuaternion quaternion() const noexcept {
+        return FusionAhrsGetQuaternion(&ahrs_);
+    }
+    [[nodiscard]] std::uint32_t attitude_sample_time_ms() const noexcept {
+        return attitude_sample_time_ms_;
+    }
 
 private:
     FusionAhrs ahrs_{};
     FusionRemapAlignment mounting_;
     Euler attitude_{};
+    std::uint32_t attitude_sample_time_ms_{};
     std::uint32_t last_sequence_{};
     std::uint32_t last_sample_ms_{};
     bool configured_{};

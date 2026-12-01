@@ -112,6 +112,12 @@ bool DmMotor::setTorque(float torque_nm) noexcept {
     return setMit({.torque_ff_nm = torque_nm});
 }
 
+float DmMotor::torqueCommandNm() const noexcept {
+    IrqGuard guard;
+    if (!enabled_ || observe_only_) return 0.0f;
+    return std::clamp(target_.torque_ff_nm, -torque_limit_, torque_limit_);
+}
+
 bool DmMotor::setMit(const MitTarget& target) noexcept {
     if (!std::isfinite(target.position_rad) || !std::isfinite(target.velocity_rad_s) ||
         !std::isfinite(target.kp) || !std::isfinite(target.kd) ||

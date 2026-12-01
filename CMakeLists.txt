@@ -37,6 +37,10 @@ enable_language(C ASM CXX)
 # Create an executable object type
 add_executable(${CMAKE_PROJECT_NAME})
 
+option(GIMBAL_IMU_CALIBRATION "Run only the gimbal IMU calibration app" OFF)
+if(GIMBAL_IMU_CALIBRATION)
+    target_compile_definitions(${CMAKE_PROJECT_NAME} PRIVATE GIMBAL_IMU_CALIBRATION)
+endif()
 # Add STM32CubeMX generated sources
 add_subdirectory(cmake/stm32cubemx)
 add_subdirectory(Application)

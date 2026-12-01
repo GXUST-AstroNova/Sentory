@@ -33,6 +33,7 @@ public:
     bool setTorque(float torque_nm) noexcept override;
     bool setMit(const MitTarget& target) noexcept;
     bool setTorqueLimit(float limit_nm) noexcept;  // clamps only the feed-forward command
+    [[nodiscard]] float torqueCommandNm() const noexcept;
 
     static SendResult sendAll() noexcept;
     static bool dispatch(FDCAN_HandleTypeDef* bus, uint16_t feedback_id,

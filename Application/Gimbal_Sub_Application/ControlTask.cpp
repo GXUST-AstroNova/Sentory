@@ -100,7 +100,7 @@ ControlTask::Output ControlTask::tick(const RcSnapshot& snapshot, std::uint32_t 
     if (pc_enabled) {
         gimbal_.SetTargets({});
     } else {
-        step_.loop(snapshot.usable(debug_channel, now_ms) ? snapshot : RcSnapshot{});
+        step_.loop(snapshot, now_ms);
         output.chassis_command = Ctrl_By_Gimbal{};
     }
 #else
@@ -109,13 +109,14 @@ ControlTask::Output ControlTask::tick(const RcSnapshot& snapshot, std::uint32_t 
 #endif
     gimbal_.Tick();
 
-    const auto measured = gimbal_.GetFeedback();
+    const auto quaternion = gimbal_.GetQuaternion().element;
     output.feedback = {
         .enable = static_cast<std::uint8_t>(pc_enabled),
-        .yaw_angle = measured.yaw_angle_rad,
-        .yaw_speed = measured.yaw_speed_rad_s,
-        .pitch_angle = measured.pitch_angle_rad,
-        .pitch_speed = measured.pitch_speed_rad_s,
+        .timestamp = gimbal_.GetAttitudeSampleTimeMs(),
+        .w = quaternion.w,
+        .x = quaternion.x,
+        .y = quaternion.y,
+        .z = quaternion.z,
     };
     return output;
 }

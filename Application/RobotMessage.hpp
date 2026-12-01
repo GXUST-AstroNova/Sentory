@@ -29,10 +29,12 @@ struct Ctrl_By_PC{
 */
 struct Gimbal_Feedback{
     uint8_t enable;
-    float yaw_angle;
-    float yaw_speed;
-    float pitch_angle;
-    float pitch_speed;
+    float spd;
+    uint32_t timestamp; 
+    float w;
+    float x;
+    float y;
+    float z;
 };
 
 using GimbalFeedbackMessage = BtbMessage<Gimbal_Feedback>;

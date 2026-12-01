@@ -483,7 +483,7 @@ void Bmi088::parseGyro(ImuFeedback &sample) const noexcept {
     for (uint8_t i = 0U; i < 3U; ++i) {
         sample.gyro_rad_s[i] =
             static_cast<float>(toInt16Le(&g_rx_gyro[1U + 2U * i])) *
-            (std::numbers::pi_v<float> / (180.0f * gyro_lsb_per_dps_));
+            (std::numbers::pi_v<float> / (180.0f * gyro_lsb_per_dps_)) - gyro_bias_rad_s_[i];
     }
 }
 

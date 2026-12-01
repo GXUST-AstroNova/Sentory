@@ -16,7 +16,11 @@ public:
         Gimbal_Feedback feedback{};
     };
 
+#ifdef Gimbal_Pid_Debug
+    ControlTask(PID_Gimbal& gimbal, Gimbal_Debugger& step) noexcept : gimbal_(gimbal), step_(step) {}
+#else
     explicit ControlTask(PID_Gimbal& gimbal) noexcept : gimbal_(gimbal) {}
+#endif
     [[nodiscard]] Output tick(const RcSnapshot& snapshot, std::uint32_t now_ms,
                              const std::optional<Ctrl_By_PC>& pc_command) noexcept;
 
@@ -24,8 +28,7 @@ private:
     PID_Gimbal& gimbal_;
 
 #ifdef Gimbal_Pid_Debug
-    static constexpr std::size_t debug_channel = 8;
-    Gimbal_Debugger step_{gimbal_, Gimbal_Debugger::Mode::Pitch_Angle, debug_channel, 0.4f};
+    Gimbal_Debugger& step_;
 #else
     [[nodiscard]] Gimbal::Targets selectGimbalTargets(const RcSnapshot& snapshot, std::uint32_t now_ms,
                                                       bool pc_enabled,
