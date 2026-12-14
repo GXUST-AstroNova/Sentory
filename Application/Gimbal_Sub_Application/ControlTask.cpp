@@ -9,16 +9,18 @@ constexpr float switch_threshold = 0.25f;
 #ifndef Gimbal_Pid_Debug
 constexpr std::size_t yaw_channel = 0;
 constexpr std::size_t vx_channel = 1;
-constexpr std::size_t pitch_channel = 2;
+constexpr std::size_t pitch_channel = 4;
 constexpr std::size_t vy_channel = 3;
 constexpr std::size_t mode_channel = 8;
-constexpr float yaw_speed_limit_rad_s = 12.0f;
+constexpr float yaw_speed_limit_rad_s = 2.0f;
 constexpr float pitch_angle_limit_rad = 0.4f;
 constexpr float linear_speed_limit = 5.0f;
 
-Ctrl_By_Gimbal chassisCommand(const RcSnapshot& snapshot, std::uint32_t now_ms) noexcept {
+// 没有可用的遥控帧时返回空：宁可不发底盘指令，让底盘按 100 ms 超时自行停车，
+// 也不要每拍发一帧全零——全零会被底盘当成“在线且 mode=0”，总线上还会多出 1 kHz 的零帧流。
+std::optional<Ctrl_By_Gimbal> chassisCommand(const RcSnapshot& snapshot, std::uint32_t now_ms) noexcept {
     if (!snapshot.usable(mode_channel, now_ms)) {
-        return {};
+        return std::nullopt;
     }
 
     Ctrl_By_Gimbal cmd{};
@@ -100,16 +102,25 @@ ControlTask::Output ControlTask::tick(const RcSnapshot& snapshot, std::uint32_t 
     if (pc_enabled) {
         gimbal_.SetTargets({});
     } else {
+        // 调试构建同样不发底盘指令：底盘按 100 ms 超时停车，总线上不出现零帧。
         step_.loop(snapshot, now_ms);
-        output.chassis_command = Ctrl_By_Gimbal{};
     }
 #else
-    if (!pc_enabled) output.chassis_command = chassisCommand(snapshot, now_ms);
-    gimbal_.SetTargets(selectGimbalTargets(snapshot, now_ms, pc_enabled, pc_command));
+    // PC 接管期间与遥控不可用时都不发 0x220，云台板只保留 0x224 反馈。
+    if (!pc_enabled) ;
+    output.chassis_command = chassisCommand(snapshot, now_ms);
+    gimbal_.SetTargets(selectGimbalTargets(snapshot, now_ms, false, pc_command));
 #endif
     gimbal_.Tick();
-
+    if(pc_enabled){
+        left_motor_.setCurrentRaw(left_speed_controller_.Calculate(-targ,left_motor_.feedback().speed_rpm));
+        right_motor_.setCurrentRaw(right_speed_controller_.Calculate(targ,right_motor_.feedback().speed_rpm));
+    }else{
+        left_motor_.setCurrentRaw(0);
+        right_motor_.setCurrentRaw(0);
+    }
     const auto quaternion = gimbal_.GetQuaternion().element;
+    
     output.feedback = {
         .enable = static_cast<std::uint8_t>(pc_enabled),
         .timestamp = gimbal_.GetAttitudeSampleTimeMs(),
@@ -118,5 +129,10 @@ ControlTask::Output ControlTask::tick(const RcSnapshot& snapshot, std::uint32_t 
         .y = quaternion.y,
         .z = quaternion.z,
     };
+    if(snapshot.Normalised(9)>switch_threshold){
+        output.feedback.fire=1;
+    }else{
+        output.feedback.fire=0;
+    }
     return output;
 }

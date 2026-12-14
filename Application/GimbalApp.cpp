@@ -17,6 +17,7 @@
 #include "irq_guard.hpp"
 #include <limits>
 #include <optional>
+#include "smc.hpp"
 namespace {
 
 // 两轴在控制坐标系中的等效转动惯量。填入实测值后启用加速度前馈。
@@ -68,6 +69,10 @@ struct Devices {
     SbusApp receiver{&huart5};
     Dm4310 pitch_motor{&hfdcan1,0x15,0x25};
     Dm4310 yaw_motor{&hfdcan2,0x10,0x20};
+    M3508 left{&hfdcan3, 1};
+    M3508 right{&hfdcan3, 2};
+    SMC spd1{5.0f,3.5f,200.0f,50.0f,16000.0f,2000.0f,0.001f};
+    SMC spd2{5.0f,3.5f,200.0f,50.0f,16000.0f,2000.0f,0.001f};
     PID_Gimbal gimbal{pitch_motor, yaw_motor, imu, gimbal_inertia};
 #ifdef Gimbal_Pid_Debug
     Gimbal_Debugger step{gimbal, Gimbal_Debugger::Mode::Yaw_Sine, yaw_step_channel,
@@ -77,7 +82,7 @@ struct Devices {
     YawStepSample vofa_sample{};
     bool sample_pending{};
 #else
-    ControlTask control{gimbal};
+    ControlTask control{gimbal, left, right, spd1, spd2};
 #endif
     GimbalCommandMessage chassis_command{GimbalCommandCanId, {}};
     PCCommandMessage pc_command{PCCommandCanId, {}};
@@ -85,6 +90,7 @@ struct Devices {
     BtbService chassis_service{hfdcan2, chassis_command};
     BtbService pc_service{hfdcan2, pc_command};
     BtbService feedback_service{hfdcan2, feedback};
+
 };
 
 Devices& devices() {
@@ -119,8 +125,10 @@ bool GimbalApp::Init() {
     d.debug.add(&d.vofa_sample.tick_ms);
     d.debug.add(&d.vofa_sample.ref_rad);
 #endif
-
-    return d.chassis_service.init() && d.pc_service.init() && d.feedback_service.init();
+    
+    // 0x220、0x224 只发不收：用 initTxOnly() 不占订阅表，也不会把同 ID 的入站帧吃进发送载荷。
+    return d.chassis_service.initTxOnly() && d.pc_service.init() && d.feedback_service.initTxOnly() &&
+           d.left.init() && d.right.init();
 }
 
 void GimbalApp::Loop() {

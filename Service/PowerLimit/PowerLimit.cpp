@@ -73,7 +73,14 @@ PowerLimitResult Apply(M3508* front_left, M3508* back_left, M3508* back_right,
 
     const double budget = budgetWatts(supercap, now);
     const double before = quadratic + linear + idle;
-    PowerLimitResult result{0, static_cast<float>(before), 0, true, idle <= budget};
+    PowerLimitResult result{
+        .scale = 0,
+        .before_w = static_cast<float>(before),
+        .after_w = 0,
+        .valid = true,
+        .feasible = idle <= budget,
+        .budget_w = static_cast<float>(budget),
+    };
     if (before <= budget) {
         result.scale = 1;
     } else if (idle < budget) {

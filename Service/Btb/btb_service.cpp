@@ -9,12 +9,24 @@ BtbService::~BtbService() {
 }
 
 bool BtbService::init() noexcept {
-    if (state_.registered) return true;
-    state_.registered = can_bus::subscribeFd(bus_, message_.canId(), this,
+    if (state_.registered && !state_.tx_only) return true;
+    const bool subscribed = can_bus::subscribeFd(bus_, message_.canId(), this,
         [](void* context, std::span<const std::uint8_t> frame) noexcept {
             static_cast<BtbService*>(context)->receive(frame);
         });
-    return state_.registered;
+    if (!subscribed) return false;
+    state_.registered = true;
+    state_.tx_only = false;   // 由 initTxOnly() 登记过的服务在这里升级为收发
+    return true;
+}
+
+bool BtbService::initTxOnly() noexcept {
+    if (state_.registered) return true;
+    if (bus_.Init.FrameFormat == FDCAN_FRAME_CLASSIC || message_.canId() > 0x7ff) return false;
+    IrqGuard guard;
+    state_.registered = true;
+    state_.tx_only = true;
+    return true;
 }
 
 bool BtbService::send() noexcept {

@@ -9,7 +9,7 @@
 | FDCAN1、FDCAN3 | 经典 CAN | 1 Mbps | 1 Mbps | FIFO0 |
 | FDCAN2 | CAN FD + BRS | 1 Mbps | 5 Mbps | FIFO1 |
 
-FDCAN2 的内核时钟为 80 MHz。仲裁段每位为 `2 × (1 + 32 + 7)` 个时钟，数据段每位为 `1 × (1 + 11 + 4)` 个时钟。两种格式均使用 11 位标准 ID 和 8 字节 MIT 载荷。电调的模式和波特率须与该节点匹配；发送 FD 帧的物理总线上，其他节点也须能容忍 FD 帧。
+FDCAN2 的内核时钟为 80 MHz。位时序以 [fdcan.c](../Core/Src/fdcan.c) 为准：仲裁段每位 `1 × (1 + 59 + 20)` 个时钟（1 Mbps），数据段每位 `1 × (1 + 13 + 2)` 个时钟（5 Mbps）。两种格式均使用 11 位标准 ID 和 8 字节 MIT 载荷。电调的模式和波特率须与该节点匹配；发送 FD 帧的物理总线上，其他节点也须能容忍 FD 帧。
 
 总线进入 Bus_Off 后，`hfdcan_bsp` 在错误状态中断里自动调用 `can_bus::Soft_Restart`：先中止未发完的 Tx 请求，再清除 `CCCR.INIT`，控制器自行完成 129 次 11 个连续隐性位的恢复序列后继续收发。若软复位本身失败（`HAL_FDCAN_Stop` 超时会让 HAL 状态机进入 ERROR），总线保持静默且不再上报，需要应用层调用 `can_bus::Hard_Restart` 兜底。
 
@@ -45,6 +45,45 @@ bool sendJointTorque(float joint_nm) {
 `imu.feedback()` 按值返回传感器原生 XYZ 轴序的完整快照。加速度 `accel_m_s2` 使用 m/s²，角速度 `gyro_rad_s` 使用 rad/s，温度 `temperature_c` 使用 °C。首帧前 `valid` 为假，每次成功发布更新 `sequence` 和 `last_update_ms`。传输失败时可继续读取上一帧。`imu.online(timeout_ms)` 检查已发布帧的年龄，默认有效期为 100 ms，含边界。
 
 FlySky SBUS 在 UART5 上使用 DMA，`snapshot()` 按值读取同一帧的全部原始通道、丢帧和失控标志，`channel(index)` 按 0 基下标读取归一化至 [-1, 1] 的单通道值。
+
+## 板间消息
+
+底盘板与云台板共用 FDCAN2，板间报文走 `Service/Btb`：一条消息一个 CAN ID，载荷按字段声明顺序逐字段编码（`BtbCodec`，无填充），小端。单帧最多 64 字节，65–112 字节拆两帧、每帧首字节为 `0x10` / `0x11`；帧长按 CAN FD 的 12 / 16 / 20 / 24 / 32 / 48 / 64 字节补齐，尾部补零。定义见 [RobotMessage.hpp](../Application/RobotMessage.hpp)。
+
+| CAN ID | 方向 | 消息 | 线上长度 |
+| --- | --- | --- | --- |
+| 0x220 | 云台 → 底盘 | `Ctrl_By_Gimbal` 底盘指令 | 10 B |
+| 0x222 | 上位机 → 云台 / 底盘 | `Ctrl_By_PC` 云台指令 | 27 B |
+| 0x224 | 云台 → 底盘 | `Gimbal_Feedback` 云台反馈 | 26 B |
+| 0x226 | 底盘 → 上位机 | `Chassis_Feedback` 底盘反馈 | 30 B |
+
+每个 ID 只有一个发送方。接收方用 `BtbService::init()` 订阅，发送方按方向二选一：只发不收的消息用 `initTxOnly()`，不占订阅表，也不会把同 ID 的入站帧覆盖到发送载荷上（收发共用同一份载荷）。最近一帧的年龄由 `BtbService::online(timeout_ms)` 判断，`probe()` 提供收发的帧数与错误计数。
+
+### 底盘状态反馈 0x226
+
+单帧 FD，线上 30 字节、补齐到 32 字节，小端。
+
+| 偏移 | 字段 | 类型 | 说明 |
+| --- | --- | --- | --- |
+| 0 | `device_timestamp_ms` | uint32 | 采样时刻 `HAL_GetTick()`，ms，上电起算 |
+| 4 | `valid` | uint8 | 参与解算的轮速都新鲜（≤ 20 ms）且能解出全向速度 |
+| 5 | `actual_vx` | float | 机体系 +x 向前，m/s，轮速里程计实测 |
+| 9 | `actual_vy` | float | +y 向左，m/s |
+| 13 | `actual_yaw_rate` | float | +z 向上、逆时针为正，rad/s |
+| 17 | `power_actual` | float | 限幅后模型预测功率，W，仅四轮 M3508 |
+| 21 | `power_limit` | float | 当前生效功率预算，W |
+| 25 | `limit_flags` | uint8 | bit0 功率限幅 / bit1 加速度限幅(保留) / bit2 自旋削减 / bit3 指令被丢弃 / bit4 功率模型失效 |
+| 26 | `gimbal_yaw_offset_rad` | float | 云台偏角 [-π, π)，rad；与控制器状态无关，编码器不可用为 NaN |
+
+- `valid` 为假时三个速度都报 0，不代表底盘静止；`bit4` 置位时 `power_actual` / `power_limit` 无意义（四轮电流已被清零）。
+- 控制侧的轮速保持时间是 `OmniChassis` 的 500 ms（在线轮数 < 3 时退到两轮、再退到零力矩）；反馈侧更严，超过 20 ms 就报 `valid=false`，两者不要混用。
+- `device_timestamp_ms` 是 MCU 上电毫秒（32 位，约 49.7 天回绕）。主机接收时间由主机自己填 `std_msgs/Header`，MCU 不发。
+
+参考帧（时间戳 `0xA1B2C3D4`、`valid=1`、偏角 NaN，前 30 字节为载荷，后 2 字节为补齐）：
+
+```text
+D4 C3 B2 A1 01 01 00 C0 3F 02 00 90 BF 03 00 00 3F 04 00 BE 42 05 00 BE 42 05 07 00 C0 7F 00 00
+```
 
 ## 验证
 

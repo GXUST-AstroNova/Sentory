@@ -15,9 +15,10 @@ struct SupercapState {
 struct PowerLimitResult {
     float scale{};
     float before_w{};
-    float after_w{}; // Predicted upper bound using the quantized CAN commands.
+    float after_w{};  // Predicted upper bound using the quantized CAN commands.
     bool valid{};
     bool feasible{};
+    float budget_w{}; // Effective budget this cycle: limit_w - margin_w + supercap extra.
 };
 
 // Run once after the chassis writes all four targets and before CAN submission.

@@ -20,5 +20,12 @@ build/
 .vscode/
 .clangd
 
+# ---- Tools: 本地辨识/拟合脚本与产物（保持未跟踪，不入库）----
+Tools/friction_id/
+Tools/gimbal_id/
+
+# ---- Python 虚拟环境 ----
+.venv/
+
 # ---- Misc ----
 mx.scratch

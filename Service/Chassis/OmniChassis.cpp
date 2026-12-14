@@ -1,5 +1,6 @@
 #include "OmniChassis.hpp"
 #include "irq_guard.hpp"
+#include <algorithm>
 #include <bit>
 #include <cmath>
 
@@ -77,6 +78,7 @@ void OmniChassis::Tick() {
     }
 
     unsigned mask = 0;
+    std::uint32_t oldest_age_ms = 0;
     std::array<float, 4> speed{};
     for (unsigned i = 0; i < motors_.size(); ++i) {
         const auto& sample = feedback[i];
@@ -84,6 +86,7 @@ void OmniChassis::Tick() {
             now - sample.last_rx_ms <= offline_timeout_ms_) {
             mask |= 1u << i;
             speed[i] = sample.velocity_rad_s * rotor_to_rim * motor_signs_[i];
+            oldest_age_ms = std::max(oldest_age_ms, now - sample.last_rx_ms);
         }
     }
     if (mask != previous_mask_) {
@@ -94,10 +97,10 @@ void OmniChassis::Tick() {
     }
 
     std::array<float, 4> force{};
+    Vector observed{};
     const int online = std::popcount(mask);
     if (online >= 3) {
         const auto& columns = maps[mask];
-        Vector observed{};
         for (unsigned i = 0; i < motors_.size(); ++i)
             for (unsigned axis = 0; axis < 3; ++axis)
                 observed[axis] += columns[i][axis] * speed[i];
@@ -120,4 +123,20 @@ void OmniChassis::Tick() {
         const float torque = force[i] * rotor_to_rim * motor_signs_[i];
         motors_[i]->setTorque(std::isfinite(torque) ? torque : 0.0f);
     }
+
+    // 发布实测机体速度供上层读取；online < 3 时 observed 未解算，报 0 并置无效。
+    {
+        IrqGuard guard;
+        odometry_.sample_time_ms = now;
+        odometry_.valid = online >= 3;
+        odometry_.oldest_rx_age_ms = online >= 3 ? oldest_age_ms : 0U;
+        odometry_.vx_mps = online >= 3 ? observed[0] : 0.0f;
+        odometry_.vy_mps = online >= 3 ? observed[1] : 0.0f;
+        odometry_.wz_rad_s = online >= 3 ? observed[2] : 0.0f;
+    }
+}
+
+OmniChassis::Odometry OmniChassis::odometry() const noexcept {
+    IrqGuard guard;
+    return odometry_;
 }
