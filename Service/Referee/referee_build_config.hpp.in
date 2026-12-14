@@ -1,0 +1,15 @@
+#pragma once
+
+#include "usart.h"
+
+#include <cstdint>
+#include <type_traits>
+
+namespace referee {
+
+template <UART_HandleTypeDef* Handle>
+struct ConfiguredUartBaud;
+
+@_referee_uart_traits@
+
+}  // namespace referee
