@@ -12,6 +12,7 @@
 #include "PowerLimit/PowerLimit.hpp"
 #include "RobotMessage.hpp"
 #include "btb_service.hpp"
+#include "referee_service.hpp"
 namespace {
 struct Devices {
     vofa debug{&huart1};
@@ -32,6 +33,8 @@ struct Devices {
     BtbService gimbal_fbservice{hfdcan2, gimbal_fb};
     BtbService gimbal_service{hfdcan2, gimbal_cmd};
     BtbService chassis_fbservice{hfdcan2, chassis_fb};
+    referee::RefereeService referee{
+        referee::bindPort<huart8, referee::LinkMode::Standard>()};
 };
 
 Devices& devices() {
@@ -87,11 +90,12 @@ bool ChassisApp::Init() {
     d.chassis.Init();
     // 0x226 只发不收：不用占订阅表，同 ID 的入站帧也不会覆盖发送内容。
     if (!d.chassis_fbservice.initTxOnly()) return false;
-    return d.gimbal_service.init();
+    return d.gimbal_service.init() && d.referee.init();
 }
 
 void ChassisApp::Loop() {
     auto& d = devices();
+    d.referee.poll();
     const auto fb = d.gimbal_fb.value();
     const auto pc = d.pc_cmd_service.online(command_timeout_ms) ? d.pc_cmd.value() : Ctrl_By_PC{};
     d.shooter.SetFire(fb.fire == 1 && fb.enable == 1);

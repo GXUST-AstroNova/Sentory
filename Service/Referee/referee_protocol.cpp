@@ -31,6 +31,18 @@ std::int16_t i16(std::span<const std::uint8_t> data, std::size_t offset) noexcep
     return std::bit_cast<std::int16_t>(u16(data, offset));
 }
 
+void putU16(std::span<std::uint8_t> data, std::size_t offset, std::uint16_t value) noexcept {
+    data[offset] = static_cast<std::uint8_t>(value & 0xFFU);
+    data[offset + 1U] = static_cast<std::uint8_t>((value >> 8U) & 0xFFU);
+}
+
+void putU32(std::span<std::uint8_t> data, std::size_t offset, std::uint32_t value) noexcept {
+    data[offset] = static_cast<std::uint8_t>(value & 0xFFU);
+    data[offset + 1U] = static_cast<std::uint8_t>((value >> 8U) & 0xFFU);
+    data[offset + 2U] = static_cast<std::uint8_t>((value >> 16U) & 0xFFU);
+    data[offset + 3U] = static_cast<std::uint8_t>((value >> 24U) & 0xFFU);
+}
+
 bool decodeGraphic(std::span<const std::uint8_t> data, std::size_t offset,
                    Graphic& graphic) noexcept {
     if (offset + 15U > data.size()) return false;
@@ -54,17 +66,23 @@ bool decodeGraphic(std::span<const std::uint8_t> data, std::size_t offset,
 }
 
 bool decodeInteraction(std::span<const std::uint8_t> data, InteractionData& out) noexcept {
-    if (data.size() != kInteractionDataLength) return false;
+    if (data.size() < kInteractionHeaderLength || data.size() > kMaxInteractionDataLength) {
+        return false;
+    }
     InteractionData value{};
     value.subcommand = u16(data, 0U);
     value.sender_id = u16(data, 2U);
     value.receiver_id = u16(data, 4U);
-    value.payload_length = static_cast<std::uint8_t>(kMaxInteractionPayload);
-    std::copy_n(data.begin() + 6, kMaxInteractionPayload, value.raw_payload.begin());
-    const auto payload = data.subspan(6U);
+    const auto payload = data.subspan(kInteractionHeaderLength);
+    value.payload_length = static_cast<std::uint8_t>(payload.size());
+    std::copy(payload.begin(), payload.end(), value.raw_payload.begin());
+    const auto length_ok = [&payload](std::size_t expected) {
+        return payload.size() == expected || payload.size() == kMaxInteractionPayload;
+    };
 
     switch (value.subcommand) {
     case 0x0100:
+        if (!length_ok(2U)) return false;
         value.kind = InteractionKind::LayerDelete;
         value.delete_type = payload[0];
         value.layer = payload[1];
@@ -73,6 +91,11 @@ bool decodeInteraction(std::span<const std::uint8_t> data, InteractionData& out)
     case 0x0102:
     case 0x0103:
     case 0x0104: {
+        const std::size_t expected =
+            value.subcommand == 0x0101 ? 15U :
+            value.subcommand == 0x0102 ? 30U :
+            value.subcommand == 0x0103 ? 75U : 105U;
+        if (!length_ok(expected)) return false;
         value.kind = InteractionKind::DrawFigures;
         value.figure_count = value.subcommand == 0x0101 ? 1U :
                              value.subcommand == 0x0102 ? 2U :
@@ -85,19 +108,19 @@ bool decodeInteraction(std::span<const std::uint8_t> data, InteractionData& out)
         break;
     }
     case 0x0110:
+        if (!length_ok(45U)) return false;
         value.kind = InteractionKind::CustomCharacter;
-        if (u16(payload, 0U) != 0x0110U) return false;
-        value.character_sender_id = u16(payload, 2U);
-        value.character_receiver_id = u16(payload, 4U);
-        if (!decodeGraphic(payload, 6U, value.character_graphic)) return false;
-        std::copy_n(payload.begin() + 21, value.character_data.size(),
+        if (!decodeGraphic(payload, 0U, value.character_graphic)) return false;
+        std::copy_n(payload.begin() + 15, value.character_data.size(),
                     value.character_data.begin());
         break;
     case 0x0120:
+        if (!length_ok(4U)) return false;
         value.kind = InteractionKind::SentryCommand;
         value.sentry_command = u32(payload, 0U);
         break;
     case 0x0121:
+        if (!length_ok(13U)) return false;
         value.kind = InteractionKind::RadarCommand;
         value.radar_command = payload[0];
         value.password_command = payload[1];
@@ -112,6 +135,56 @@ bool decodeInteraction(std::span<const std::uint8_t> data, InteractionData& out)
         }
         break;
     }
+    out = value;
+    return true;
+}
+
+std::uint16_t crc16CcittFalse(std::span<const std::uint8_t> bytes) noexcept {
+    std::uint16_t crc = 0xFFFFU;
+    for (const auto byte : bytes) {
+        crc ^= static_cast<std::uint16_t>(static_cast<std::uint16_t>(byte) << 8U);
+        for (unsigned bit = 0U; bit < 8U; ++bit) {
+            crc = (crc & 0x8000U) != 0U
+                ? static_cast<std::uint16_t>((crc << 1U) ^ 0x1021U)
+                : static_cast<std::uint16_t>(crc << 1U);
+        }
+    }
+    return crc;
+}
+
+bool decodeRemote(std::span<const std::uint8_t> frame, RemoteControlState& out) noexcept {
+    if (frame.size() != kRemoteFrameLength) return false;
+    if (frame[0] != kRemoteSof0 || frame[1] != kRemoteSof1) return false;
+    if (crc16CcittFalse(frame.first(kRemoteFrameLength - 2U)) != u16(frame, 19U)) {
+        return false;
+    }
+
+    const std::uint64_t group1 = u64(frame, 2U);
+    const std::uint64_t group2 =
+        static_cast<std::uint64_t>(u32(frame, 10U)) |
+        (static_cast<std::uint64_t>(u16(frame, 14U)) << 32U) |
+        (static_cast<std::uint64_t>(frame[16]) << 48U);
+    const std::uint16_t keyboard = u16(frame, 17U);
+
+    RemoteControlState value{};
+    value.right_horizontal_raw = static_cast<std::uint16_t>(group1 & 0x7FFU);
+    value.right_vertical_raw = static_cast<std::uint16_t>((group1 >> 11U) & 0x7FFU);
+    value.left_vertical_raw = static_cast<std::uint16_t>((group1 >> 22U) & 0x7FFU);
+    value.left_horizontal_raw = static_cast<std::uint16_t>((group1 >> 33U) & 0x7FFU);
+    value.switch_pos = static_cast<std::uint8_t>((group1 >> 44U) & 0x03U);
+    value.pause = ((group1 >> 46U) & 0x01U) != 0U;
+    value.custom_left = ((group1 >> 47U) & 0x01U) != 0U;
+    value.custom_right = ((group1 >> 48U) & 0x01U) != 0U;
+    value.wheel_raw = static_cast<std::uint16_t>((group1 >> 49U) & 0x7FFU);
+    value.trigger = ((group1 >> 60U) & 0x01U) != 0U;
+
+    value.keyboard_mouse.mouse_x = static_cast<std::int32_t>(static_cast<std::int16_t>(group2 & 0xFFFFU));
+    value.keyboard_mouse.mouse_y = static_cast<std::int32_t>(static_cast<std::int16_t>((group2 >> 16U) & 0xFFFFU));
+    value.keyboard_mouse.mouse_z = static_cast<std::int32_t>(static_cast<std::int16_t>((group2 >> 32U) & 0xFFFFU));
+    value.keyboard_mouse.left_button_down = ((group2 >> 48U) & 0x03U) != 0U;
+    value.keyboard_mouse.right_button_down = ((group2 >> 50U) & 0x03U) != 0U;
+    value.keyboard_mouse.middle_button_down = ((group2 >> 52U) & 0x03U) != 0U;
+    value.keyboard_mouse.keyboard_value = keyboard;
     out = value;
     return true;
 }
@@ -254,9 +327,57 @@ std::uint16_t crc16(std::span<const std::uint8_t> bytes) noexcept {
     return crc;
 }
 
+std::size_t encodeFrame(std::uint16_t cmd_id, std::uint8_t sequence,
+                        std::span<const std::uint8_t> data,
+                        std::span<std::uint8_t> out) noexcept {
+    if (data.size() > kMaxDataLength) return 0U;
+    const std::size_t frame_length = 5U + 2U + data.size() + 2U;
+    if (out.size() < frame_length) return 0U;
+    out[0] = kSof;
+    putU16(out, 1U, static_cast<std::uint16_t>(data.size()));
+    out[3] = sequence;
+    out[4] = crc8(out.first(4U));
+    putU16(out, 5U, cmd_id);
+    std::copy(data.begin(), data.end(), out.begin() + 7);
+    putU16(out, 7U + data.size(), crc16(out.first(frame_length - 2U)));
+    return frame_length;
+}
+
+bool encodeGraphic(const Graphic& graphic, std::span<std::uint8_t, 15> out) noexcept {
+    if (graphic.operate_type > 0x07U || graphic.figure_type > 0x07U ||
+        graphic.layer > 0x09U || graphic.color > 0x0FU ||
+        graphic.details_a > 0x01FFU || graphic.details_b > 0x01FFU ||
+        graphic.width > 0x03FFU || graphic.start_x > 0x07FFU ||
+        graphic.start_y > 0x07FFU || graphic.details_c > 0x03FFU ||
+        graphic.details_d > 0x07FFU || graphic.details_e > 0x07FFU) {
+        return false;
+    }
+    std::copy(graphic.name.begin(), graphic.name.end(), out.begin());
+    const std::uint32_t config1 =
+        static_cast<std::uint32_t>(graphic.operate_type) |
+        (static_cast<std::uint32_t>(graphic.figure_type) << 3U) |
+        (static_cast<std::uint32_t>(graphic.layer) << 6U) |
+        (static_cast<std::uint32_t>(graphic.color) << 10U) |
+        (static_cast<std::uint32_t>(graphic.details_a) << 14U) |
+        (static_cast<std::uint32_t>(graphic.details_b) << 23U);
+    const std::uint32_t config2 =
+        static_cast<std::uint32_t>(graphic.width) |
+        (static_cast<std::uint32_t>(graphic.start_x) << 10U) |
+        (static_cast<std::uint32_t>(graphic.start_y) << 21U);
+    const std::uint32_t config3 =
+        static_cast<std::uint32_t>(graphic.details_c) |
+        (static_cast<std::uint32_t>(graphic.details_d) << 10U) |
+        (static_cast<std::uint32_t>(graphic.details_e) << 21U);
+    putU32(out, 3U, config1);
+    putU32(out, 7U, config2);
+    putU32(out, 11U, config3);
+    return true;
+}
+
 void FrameParser::feed(std::span<const std::uint8_t> bytes, void* context,
-                       FrameCallback callback) noexcept {
-    for (const auto byte : bytes) consumeByte(byte, context, callback);
+                       FrameCallback callback,
+                       RemoteCallback remote_callback) noexcept {
+    for (const auto byte : bytes) consumeByte(byte, context, callback, remote_callback);
 }
 
 void FrameParser::discard(std::size_t count) noexcept {
@@ -270,7 +391,8 @@ void FrameParser::discard(std::size_t count) noexcept {
 }
 
 void FrameParser::consumeByte(std::uint8_t byte, void* context,
-                              FrameCallback callback) noexcept {
+                              FrameCallback callback,
+                              RemoteCallback remote_callback) noexcept {
     if (used_ == buffer_.size()) {
         discard(1U);
         ++stats_.length_errors;
@@ -279,11 +401,45 @@ void FrameParser::consumeByte(std::uint8_t byte, void* context,
     buffer_[used_++] = byte;
 
     while (used_ != 0U) {
+        // Video links multiplex 21-byte 0xA9 0x53 keyboard/mouse/remote frames
+        // with standard 0xA5 referee frames on the same UART stream.
+        if (mode_ == LinkMode::Video && buffer_[0] == kRemoteSof0) {
+            if (used_ < 2U) return;
+            if (buffer_[1] != kRemoteSof1) {
+                discard(1U);
+                ++stats_.resync_bytes;
+                continue;
+            }
+            if (used_ < kRemoteFrameLength) return;
+            RemoteControlState remote{};
+            if (decodeRemote(std::span<const std::uint8_t>(buffer_).first(kRemoteFrameLength),
+                             remote)) {
+                ++stats_.remote_frames;
+                if (remote_callback != nullptr) remote_callback(context, remote);
+                discard(kRemoteFrameLength);
+                continue;
+            }
+            ++stats_.remote_crc_errors;
+            discard(1U);
+            ++stats_.resync_bytes;
+            continue;
+        }
+
         std::size_t sof = 0U;
-        while (sof < used_ && buffer_[sof] != kSof) ++sof;
+        while (sof < used_ &&
+               buffer_[sof] != kSof &&
+               !(mode_ == LinkMode::Video && buffer_[sof] == kRemoteSof0)) {
+            ++sof;
+        }
+        if (sof == used_) {
+            stats_.resync_bytes += static_cast<std::uint32_t>(used_);
+            used_ = 0U;
+            return;
+        }
         if (sof != 0U) {
             discard(sof);
             stats_.resync_bytes += static_cast<std::uint32_t>(sof);
+            continue;
         }
         if (used_ < 5U) return;
         if (crc8(std::span<const std::uint8_t>(buffer_).first(4U)) != buffer_[4]) {

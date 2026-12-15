@@ -18,6 +18,7 @@
 #include <limits>
 #include <optional>
 #include "smc.hpp"
+#include "referee_service.hpp"
 namespace {
 
 // 两轴在控制坐标系中的等效转动惯量。填入实测值后启用加速度前馈。
@@ -90,6 +91,8 @@ struct Devices {
     BtbService chassis_service{hfdcan2, chassis_command};
     BtbService pc_service{hfdcan2, pc_command};
     BtbService feedback_service{hfdcan2, feedback};
+    referee::RefereeService referee{
+        referee::bindPort<huart9, referee::LinkMode::Video>()};
 
 };
 
@@ -128,11 +131,12 @@ bool GimbalApp::Init() {
     
     // 0x220、0x224 只发不收：用 initTxOnly() 不占订阅表，也不会把同 ID 的入站帧吃进发送载荷。
     return d.chassis_service.initTxOnly() && d.pc_service.init() && d.feedback_service.initTxOnly() &&
-           d.left.init() && d.right.init();
+           d.left.init() && d.right.init() && d.referee.init();
 }
 
 void GimbalApp::Loop() {
     auto& d = devices();
+    d.referee.poll();
     // Processing publishes the first sample and services DMA timeouts while offline.
     d.imu.process();
     d.receiver.loop();

@@ -10,9 +10,15 @@ namespace referee {
 inline constexpr std::uint8_t kSof = 0xA5U;
 inline constexpr std::size_t kMaxDataLength = 300U;
 inline constexpr std::size_t kMaxFrameLength = 5U + 2U + kMaxDataLength + 2U;
-inline constexpr std::size_t kInteractionDataLength = 118U;
+inline constexpr std::size_t kInteractionHeaderLength = 6U;
 inline constexpr std::size_t kMaxInteractionPayload = 112U;
+inline constexpr std::size_t kMaxInteractionDataLength =
+    kInteractionHeaderLength + kMaxInteractionPayload;
+inline constexpr std::size_t kInteractionDataLength = kMaxInteractionDataLength;
 inline constexpr std::size_t kVideoCommandLength = 60U;
+inline constexpr std::size_t kRemoteFrameLength = 21U;
+inline constexpr std::uint8_t kRemoteSof0 = 0xA9U;
+inline constexpr std::uint8_t kRemoteSof1 = 0x53U;
 inline constexpr std::size_t kKnownCommandCount = 22U;
 
 enum class LinkMode : std::uint8_t {
@@ -26,12 +32,16 @@ struct FrameView {
     std::span<const std::uint8_t> data{};
 };
 
+struct RemoteControlState;
+
 struct ParserStats {
     std::uint32_t frames{};
     std::uint32_t header_crc_errors{};
     std::uint32_t frame_crc_errors{};
     std::uint32_t length_errors{};
     std::uint32_t resync_bytes{};
+    std::uint32_t remote_frames{};
+    std::uint32_t remote_crc_errors{};
 };
 
 std::uint8_t crc8(std::span<const std::uint8_t> bytes) noexcept;
@@ -40,19 +50,24 @@ std::uint16_t crc16(std::span<const std::uint8_t> bytes) noexcept;
 class FrameParser {
 public:
     using FrameCallback = void (*)(void*, const FrameView&) noexcept;
+    using RemoteCallback = void (*)(void*, const RemoteControlState&) noexcept;
 
+    explicit FrameParser(LinkMode mode = LinkMode::Standard) noexcept : mode_(mode) {}
     void feed(std::span<const std::uint8_t> bytes, void* context,
-              FrameCallback callback) noexcept;
+              FrameCallback callback,
+              RemoteCallback remote_callback = nullptr) noexcept;
     void reset() noexcept { used_ = 0U; }
     [[nodiscard]] ParserStats stats() const noexcept { return stats_; }
 
 private:
-    void consumeByte(std::uint8_t byte, void* context, FrameCallback callback) noexcept;
+    void consumeByte(std::uint8_t byte, void* context, FrameCallback callback,
+                     RemoteCallback remote_callback) noexcept;
     void discard(std::size_t count) noexcept;
 
     std::array<std::uint8_t, kMaxFrameLength> buffer_{};
     std::size_t used_{};
     ParserStats stats_{};
+    LinkMode mode_{LinkMode::Standard};
 };
 
 struct GameStatus {
@@ -234,8 +249,6 @@ struct InteractionData {
     std::uint8_t layer{};
     std::uint8_t figure_count{};
     std::array<Graphic, 7> figures{};
-    std::uint16_t character_sender_id{};
-    std::uint16_t character_receiver_id{};
     Graphic character_graphic{};
     std::array<std::uint8_t, 30> character_data{};
     std::uint32_t sentry_command{};
@@ -257,6 +270,31 @@ struct MapInteraction {
 
 struct VideoCustomCommand {
     std::array<std::uint8_t, kVideoCommandLength> data{};
+};
+
+// VT03/VT13 video-link keyboard/mouse control (21-byte 0xA9 0x53 frame).
+struct KeyboardMouseControl {
+    std::int32_t mouse_x{};
+    std::int32_t mouse_y{};
+    std::int32_t mouse_z{};
+    bool left_button_down{};
+    bool right_button_down{};
+    bool middle_button_down{};
+    std::uint32_t keyboard_value{};
+};
+
+struct RemoteControlState {
+    std::uint16_t right_horizontal_raw{};
+    std::uint16_t right_vertical_raw{};
+    std::uint16_t left_vertical_raw{};
+    std::uint16_t left_horizontal_raw{};
+    std::uint16_t wheel_raw{};
+    std::uint8_t switch_pos{};
+    bool pause{};
+    bool custom_left{};
+    bool custom_right{};
+    bool trigger{};
+    KeyboardMouseControl keyboard_mouse{};
 };
 
 struct RefereeData {
@@ -282,6 +320,7 @@ struct RefereeData {
     bool has_interaction{};
     bool has_map_interaction{};
     bool has_video_command{};
+    bool has_remote_control{};
 
     GameStatus game_status{};
     GameResult game_result{};
@@ -305,6 +344,57 @@ struct RefereeData {
     InteractionData interaction{};
     MapInteraction map_interaction{};
     VideoCustomCommand video_command{};
+    RemoteControlState remote_control{};
+};
+
+struct InteractionTarget {
+    std::uint16_t sender_id{};
+    std::uint16_t receiver_id{};
+};
+
+struct RadarCommandData {
+    std::uint8_t radar_cmd{};
+    std::uint8_t password_command{};
+    std::array<std::uint8_t, 6> password{};
+    std::uint8_t armor_fortify_command{};
+    std::uint16_t fortify_center_x{};
+    std::uint16_t fortify_center_y{};
+};
+
+struct MapRobotData {
+    std::uint16_t opponent_heavyengineer_x{};
+    std::uint16_t opponent_heavyengineer_y{};
+    std::uint16_t reserved_0{};
+    std::uint16_t reserved_1{};
+    std::uint16_t opponent_infantry_3_x{};
+    std::uint16_t opponent_infantry_3_y{};
+    std::uint16_t opponent_infantry_4_x{};
+    std::uint16_t opponent_infantry_4_y{};
+    std::uint16_t reserved_2{};
+    std::uint16_t reserved_3{};
+    std::uint16_t opponent_sentry_x{};
+    std::uint16_t opponent_sentry_y{};
+    std::uint16_t ally_heavy_x{};
+    std::uint16_t ally_heavy_y{};
+    std::uint16_t reserved_4{};
+    std::uint16_t reserved_5{};
+    std::uint16_t ally_infantry_3_x{};
+    std::uint16_t ally_infantry_3_y{};
+    std::uint16_t ally_infantry_4_x{};
+    std::uint16_t ally_infantry_4_y{};
+    std::uint16_t reserved_6{};
+    std::uint16_t reserved_7{};
+    std::uint16_t ally_sentry_x{};
+    std::uint16_t ally_sentry_y{};
+};
+
+struct MapPathData {
+    std::uint8_t intention{};
+    std::uint16_t start_x{};
+    std::uint16_t start_y{};
+    std::array<std::int8_t, 49> delta_x{};
+    std::array<std::int8_t, 49> delta_y{};
+    std::uint16_t sender_id{};
 };
 
 struct DecodeStats {
@@ -322,5 +412,11 @@ enum class DecodeResult : std::uint8_t {
 };
 
 DecodeResult decode(const FrameView& frame, LinkMode mode, RefereeData& data) noexcept;
+
+// Robot -> referee frame encoding.
+std::size_t encodeFrame(std::uint16_t cmd_id, std::uint8_t sequence,
+                        std::span<const std::uint8_t> data,
+                        std::span<std::uint8_t> out) noexcept;
+bool encodeGraphic(const Graphic& graphic, std::span<std::uint8_t, 15> out) noexcept;
 
 }  // namespace referee

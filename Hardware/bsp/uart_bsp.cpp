@@ -345,4 +345,11 @@ extern "C" void HAL_UARTEx_RxEventCallback(UART_HandleTypeDef *huart, uint16_t S
     // 未注册的 USART 的接收事件与我方无关，直接忽略。
 }
 
+extern "C" void HAL_UART_TxCpltCallback(UART_HandleTypeDef *huart) {
+    PortEntry *entry = find_port(huart);
+    if ((entry != nullptr) && (entry->port.tx_complete != nullptr)) {
+        entry->port.tx_complete(entry->port.ctx, huart);
+    }
+}
+
 }  // namespace uart_bsp

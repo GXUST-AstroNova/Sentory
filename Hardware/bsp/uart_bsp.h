@@ -25,6 +25,7 @@ struct Port {
     void (*on_error)(void *ctx, UART_HandleTypeDef *huart) = nullptr;
     bool (*is_stale)(void *ctx, std::uint32_t now_ms) = nullptr;
     bool (*recover)(void *ctx, bool hard) = nullptr;
+    void (*tx_complete)(void *ctx, UART_HandleTypeDef *huart) = nullptr;
     std::uint8_t id = 0xFFU;
 };
 
